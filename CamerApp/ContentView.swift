@@ -40,8 +40,10 @@ struct ContentView: View {
     private var theme: Theme { Theme(redMode: redMode) }
 
     private var keepAwake: Bool {
-        intervalometer.isRunning || camera.isStacking || camera.lightningArmed || camera.timerRemaining != nil
-            || burstTask != nil || camera.findingStarFocus || camera.finishingCount > 0 || camera.rawStackStatus != nil
+        let shooting = intervalometer.isRunning || camera.isStacking || camera.lightningArmed || burstTask != nil
+        let waiting = camera.timerRemaining != nil || camera.findingStarFocus
+        let processing = camera.finishingCount > 0 || camera.rawStackStatus != nil
+        return shooting || waiting || processing
     }
 
     var body: some View {

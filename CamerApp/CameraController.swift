@@ -343,9 +343,12 @@ final class CameraController: NSObject, ObservableObject {
     private func configure() {
         previewLayer.session = session
         previewLayer.videoGravity = .resizeAspect
-        meterTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let meter = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.meterTick()
         }
+        // Common modes keep the meter running while a finger is dragging a dial.
+        RunLoop.main.add(meter, forMode: .common)
+        meterTimer = meter
         observeSessionEvents()
 
         sessionQueue.async {

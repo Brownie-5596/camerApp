@@ -37,11 +37,14 @@ final class LevelMonitor: ObservableObject {
     func start() {
         Motion.shared.start()
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+        let ticker = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
             guard let self, let g = Motion.shared.gravity else { return }
             self.rollDegrees = atan2(g.x, -g.y) * 180 / .pi
             self.isFlat = abs(g.z) > 0.9
         }
+        // Common modes keep the level moving while a finger is dragging a slider.
+        RunLoop.main.add(ticker, forMode: .common)
+        timer = ticker
     }
 
     func stop() {
