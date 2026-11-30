@@ -73,6 +73,7 @@ struct HistogramGuide: View {
                         Text("• For long exposures, the histogram shows the finished photo, not one preview frame.")
                         Text("• The meter (the scale under the preview) aims for a medium-bright picture. A night sky looks natural around −1 to −2; +3 or more will look gray and washed out.")
                         Text("• LONG adds every frame together, so a 30-frame LONG is about 5 stops brighter than one frame. Use a much lower ISO than you would for a single shot, or set ISO to Auto.")
+                        Text("• NIGHT (Night fusion) sets the finished brightness itself, like the iPhone's Night mode, so dark-looking frames are fine. Just keep the hill away from the right edge so lights don't blow out.")
                         Text("• Turn on Clipping warning in Settings to see blown-out areas flash pink on the preview.")
                         Text("• Tap the histogram any time to open this guide.")
                     }

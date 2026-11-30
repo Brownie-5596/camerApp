@@ -61,3 +61,46 @@ final class PreviewUIView: UIView {
         CATransaction.commit()
     }
 }
+
+/// Reports when a finger goes down and comes back up, which SwiftUI's long-press gesture doesn't
+/// do reliably (it ends as soon as the hold is recognised). `cancelled` is true when iOS took the
+/// touch away (an alert, a system gesture) rather than the finger lifting.
+struct PressTracker: UIViewRepresentable {
+    let onChange: (_ pressed: Bool, _ cancelled: Bool) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let recognizer = UILongPressGestureRecognizer(target: context.coordinator,
+                                                      action: #selector(Coordinator.handle(_:)))
+        recognizer.minimumPressDuration = 0
+        recognizer.allowableMovement = .greatestFiniteMagnitude
+        view.addGestureRecognizer(recognizer)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.onChange = onChange
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onChange: onChange)
+    }
+
+    final class Coordinator: NSObject {
+        var onChange: (Bool, Bool) -> Void
+
+        init(onChange: @escaping (Bool, Bool) -> Void) {
+            self.onChange = onChange
+        }
+
+        @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
+            switch recognizer.state {
+            case .began: onChange(true, false)
+            case .ended: onChange(false, false)
+            case .cancelled, .failed: onChange(false, true)
+            default: break
+            }
+        }
+    }
+}

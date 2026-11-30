@@ -77,26 +77,49 @@ struct HistogramView: View {
 struct MeterRow: View {
     @ObservedObject var camera: CameraController
     let theme: Theme
+    /// Narrow layout (landscape side panel): the stack summary goes on its own line.
+    var compact = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            ExposureScale(ev: camera.meterEV, theme: theme)
-                .frame(height: 18)
-            Text(Stops.evLabel(camera.meterEV))
-                .font(.system(.caption, design: .monospaced))
-                .frame(width: 40, alignment: .trailing)
-            if camera.isLongExposure {
-                Text(stackDescription)
-                    .font(.system(.caption2, design: .monospaced).bold())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(theme.accent.opacity(0.2)))
-                    .foregroundStyle(theme.accent)
+        if compact {
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    scale
+                    reading
+                }
+                if camera.isLongExposure { stackBadge }
             }
+            .foregroundStyle(theme.primary)
+        } else {
+            HStack(spacing: 10) {
+                scale
+                reading
+                if camera.isLongExposure { stackBadge }
+            }
+            .foregroundStyle(theme.primary)
         }
-        .foregroundStyle(theme.primary)
+    }
+
+    private var scale: some View {
+        ExposureScale(ev: camera.meterEV, theme: theme)
+            .frame(height: 18)
+    }
+
+    private var reading: some View {
+        Text(Stops.evLabel(camera.meterEV))
+            .font(.system(.caption, design: .monospaced))
+            .frame(width: 40, alignment: .trailing)
+    }
+
+    private var stackBadge: some View {
+        Text(stackDescription)
+            .font(.system(.caption2, design: .monospaced).bold())
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(theme.accent.opacity(0.2)))
+            .foregroundStyle(theme.accent)
     }
 
     private var stackDescription: String {

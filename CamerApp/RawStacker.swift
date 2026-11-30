@@ -9,6 +9,7 @@ enum RawBlend: String, CaseIterable, Identifiable {
     case average = "Average"
     case longExposure = "Long exposure"
     case brightest = "Brightest"
+    case nightFusion = "Night fusion"
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum RawBlend: String, CaseIterable, Identifiable {
         case .average: return "RAW+AVG"
         case .longExposure: return "RAW+LONG"
         case .brightest: return "RAW+MAX"
+        case .nightFusion: return "RAW+NIGHT"
         }
     }
 
@@ -27,6 +29,7 @@ enum RawBlend: String, CaseIterable, Identifiable {
         case .average: return .average
         case .longExposure: return .longExposure
         case .brightest: return .brightest
+        case .nightFusion: return .nightFusion
         }
     }
 }
@@ -47,6 +50,10 @@ final class RawStacker {
 
     private var accumulator: UnsafeMutablePointer<Float16>?
     private var frame: UnsafeMutablePointer<Float16>?
+    /// Night fusion merges frames its own way (see `FusionMerger`).
+    private var fusion: FusionMerger?
+    /// Exposure compensation, which Night fusion applies to the finished brightness.
+    private let evBias: Float
     private var reference: [GrayImage]?
     private var properties: [String: Any] = [:]
 
@@ -62,11 +69,12 @@ final class RawStacker {
     /// brighter (in linear light, before the tone curve), like one real exposure of the total length.
     let expectedFrames: Int
 
-    init(mode: StackMode, align: Bool, fieldOfView: Double?, expectedFrames: Int) {
+    init(mode: StackMode, align: Bool, fieldOfView: Double?, expectedFrames: Int, evBias: Float = 0) {
         self.mode = mode
         self.align = align
         self.fieldOfView = fieldOfView
         self.expectedFrames = max(1, expectedFrames)
+        self.evBias = evBias
     }
 
     private var exposureBoost: Float {
@@ -81,7 +89,7 @@ final class RawStacker {
     /// Adds one photo. `rotationSinceFirst` is how far the gyroscope says the phone turned since the
     /// first frame (radians); nil means unknown, so the pictures are always compared.
     func add(imageData: Data, rotationSinceFirst: Double?) {
-        guard var image = Self.develop(imageData, exposureBoost: exposureBoost) else {
+        guard var image = Self.develop(imageData, exposureBoost: exposureBoost, linear: mode == .nightFusion) else {
             skipped += 1
             return
         }
@@ -89,17 +97,22 @@ final class RawStacker {
         let w = Int(image.extent.width.rounded())
         let h = Int(image.extent.height.rounded())
 
-        if accumulator == nil {
+        if frame == nil {
             width = w
             height = h
             let size = w * h * 4
-            accumulator = .allocate(capacity: size)
-            accumulator!.initialize(repeating: 0, count: size)
             frame = .allocate(capacity: size)
+            if mode == .nightFusion {
+                // Very large frames (48 MP) skip the three-frame reference to save memory.
+                fusion = FusionMerger(width: w, height: h, robustReference: w * h <= 20_000_000)
+            } else {
+                accumulator = .allocate(capacity: size)
+                accumulator!.initialize(repeating: 0, count: size)
+            }
             properties = Self.readProperties(imageData)
             sourceDescription = Self.describeSource(imageData, width: w, height: h)
         }
-        guard let acc = accumulator, let frame, w == width, h == height else {
+        guard let frame, w == width, h == height else {
             skipped += 1
             return
         }
@@ -136,7 +149,25 @@ final class RawStacker {
             }
         }
 
-        accumulate(into: acc, from: frame, shift: shift)
+        if let fusion {
+            let rowLength = width * 4
+            let lastX = width - 1
+            let lastY = height - 1
+            let columns = width
+            fusion.add { y, row in
+                let source = frame + min(max(y + shift.dy, 0), lastY) * rowLength
+                for x in 0..<columns {
+                    let s = source + 4 * min(max(x + shift.dx, 0), lastX)
+                    let d = row + 4 * x
+                    d[0] = Float(s[0])
+                    d[1] = Float(s[1])
+                    d[2] = Float(s[2])
+                    d[3] = 1
+                }
+            }
+        } else if let accumulator {
+            accumulate(into: accumulator, from: frame, shift: shift)
+        }
         count += 1
     }
 
@@ -169,34 +200,50 @@ final class RawStacker {
 
     /// Encodes the result as 10-bit HEIF, or 16-bit TIFF for editing. Returns the data and a short description.
     func finish(tiff: Bool) -> (data: Data?, summary: String) {
-        guard let acc = accumulator, count > 0 else {
+        guard count > 0 else {
             return (nil, "No frames could be read")
         }
         frame?.deallocate()
         frame = nil
 
-        let bytes = Data(bytesNoCopy: acc, count: width * height * 8, deallocator: .none)
-        var image = CIImage(bitmapData: bytes, bytesPerRow: width * 8,
+        var image: CIImage
+        if let fusion {
+            guard let merged = fusion.finish() else { return (nil, "No frames could be read") }
+            let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+            let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first
+            let exposure = NightFusion.Exposure(seconds: exif[kCGImagePropertyExifExposureTime as String] as? Double,
+                                                iso: iso.map { Double($0) },
+                                                bias: evBias)
+            image = NightFusion.finish(merged, width: width, height: height, frames: count, exposure: exposure).image
+        } else {
+            guard let acc = accumulator else { return (nil, "No frames could be read") }
+            let bytes = Data(bytesNoCopy: acc, count: width * height * 8, deallocator: .none)
+            image = CIImage(bitmapData: bytes, bytesPerRow: width * 8,
                             size: CGSize(width: width, height: height), format: .RGBAh, colorSpace: linear)
-        // Frames were already developed for the planned total; adjust if fewer made it in.
-        if mode == .longExposure && count != expectedFrames {
-            let gain = CGFloat(count) / CGFloat(expectedFrames)
-            image = image.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: gain, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: gain, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: gain, w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-            ])
+            // Frames were already developed for the planned total; adjust if fewer made it in.
+            if mode == .longExposure && count != expectedFrames {
+                let gain = CGFloat(count) / CGFloat(expectedFrames)
+                image = image.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: gain, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: gain, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: gain, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                ])
+            }
         }
 
         let blendName: String
         switch mode {
         case .longExposure: blendName = "Long exposure"
         case .brightest: blendName = "Brightest pixels"
+        case .nightFusion: blendName = "Night fusion"
         default: blendName = "Average"
         }
         var summary = "\(blendName) of \(count) × \(sourceDescription)"
         if aligned > 0 { summary += ", \(aligned) re-aligned" }
+        if let fusion, fusion.movingShare >= 0.01 {
+            summary += String(format: ", movement kept sharp in %.0f%%", fusion.movingShare * 100)
+        }
         if skipped > 0 { summary += ", \(skipped) skipped" }
         image = image.settingProperties(outputProperties(comment: "Stacked in \(Metadata.software): \(summary)"))
 
@@ -214,12 +261,14 @@ final class RawStacker {
     // MARK: - Helpers
 
     /// Develops a RAW (DNG/ProRAW) with noise reduction off (stacking removes the noise instead),
-    /// or decodes any other photo.
-    private static func develop(_ data: Data, exposureBoost: Float) -> CIImage? {
+    /// or decodes any other photo. `linear` leaves out the RAW tone curve, for Night fusion, which
+    /// applies its own after merging.
+    private static func develop(_ data: Data, exposureBoost: Float, linear: Bool) -> CIImage? {
         if let raw = CIRAWFilter(imageData: data, identifierHint: nil), raw.outputImage != nil {
             if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = 0 }
             if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = 0 }
             raw.exposure = exposureBoost
+            if linear { raw.boostAmount = 0 }
             return raw.outputImage
         }
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return nil }
@@ -274,16 +323,18 @@ final class RawStackSession {
     let mode: StackMode
     let align: Bool
     let fieldOfView: Double
+    let evBias: Float
 
     private let queue = DispatchQueue(label: "camerapp.rawstack.files")
     private let folder: URL
     private var files: [Int: URL] = [:]
     private var attitudes: [Int: CMQuaternion] = [:]
 
-    init(mode: StackMode, align: Bool, fieldOfView: Double) {
+    init(mode: StackMode, align: Bool, fieldOfView: Double, evBias: Float = 0) {
         self.mode = mode
         self.align = align
         self.fieldOfView = fieldOfView
+        self.evBias = evBias
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("rawstack-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
@@ -311,7 +362,7 @@ final class RawStackSession {
             let (files, attitudes) = self.queue.sync { (self.files, self.attitudes) }
             let indices = files.keys.sorted()
             let stacker = RawStacker(mode: self.mode, align: self.align, fieldOfView: self.fieldOfView,
-                                     expectedFrames: indices.count)
+                                     expectedFrames: indices.count, evBias: self.evBias)
             let firstAttitude = indices.first.flatMap { attitudes[$0] }
             var previousAttitude = firstAttitude
             var bumped = false

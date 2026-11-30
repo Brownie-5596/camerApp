@@ -60,11 +60,11 @@ struct SettingsSheet: View {
                 Section {
                     Picker("Mode", selection: $camera.stackMode) {
                         ForEach(StackMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                            Text(mode.shortName).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
-                    Text(camera.stackMode.explanation)
+                    Text("\(camera.stackMode.rawValue): \(camera.stackMode.explanation)")
                         .font(.footnote)
                     if camera.stackMode == .rawFrames {
                         Picker("Also blend in the app", selection: $camera.rawBlend) {
@@ -72,7 +72,7 @@ struct SettingsSheet: View {
                                 Text(blend.rawValue).tag(blend)
                             }
                         }
-                        Text("After the frames are shot, the app combines them into one full-resolution picture (e.g. 48 MP ProRAW), as well as keeping every frame. It takes a few seconds per frame and runs in the background.")
+                        Text("After the frames are shot, the app combines them into one full-resolution picture (e.g. 48 MP ProRAW), as well as keeping every frame. It takes a few seconds per frame and runs in the background. Night fusion gives the cleanest, iPhone Night mode look.")
                             .font(.footnote)
                     }
                     Toggle("Fix camera movement", isOn: $camera.alignFrames)
@@ -157,6 +157,8 @@ struct SettingsSheet: View {
                         .font(.footnote)
                     Text("Tap the thumbnail to open the Photos app.")
                         .font(.footnote)
+                    Text("Sideways: the dial for the selected setting runs along the bottom of the preview. Tap the selected setting again to hide it or bring it back.")
+                        .font(.footnote)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -188,6 +190,7 @@ struct SettingsSheet: View {
                 if !items.isEmpty { choosingBlend = true }
             }
             .confirmationDialog("Blend \(pickedPhotos.count) photos", isPresented: $choosingBlend, titleVisibility: .visible) {
+                Button("Night fusion (like iPhone Night mode)") { stack(.nightFusion) }
                 Button("Average (cleanest, aurora & Milky Way)") { stack(.average) }
                 Button("Long exposure (adds the light)") { stack(.longExposure) }
                 Button("Brightest (star trails, lightning)") { stack(.brightest) }

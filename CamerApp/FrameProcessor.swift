@@ -166,15 +166,15 @@ final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     }
 
     /// Star sharpness of an upcoming frame (after skipping `skipFrames`, e.g. while the lens settles).
-    /// Returns 0 if no stars are visible or no frame arrives in time.
-    func sharpness(skipFrames: Int, timeout: Double = 4) async -> Double {
+    /// Returns 0 if no stars are visible, or nil if no frame arrives in time (the camera stopped).
+    func sharpness(skipFrames: Int, timeout: Double = 4) async -> Double? {
         await withCheckedContinuation { continuation in
             let once = Once()
-            let finish: (Double) -> Void = { value in
+            let finish: (Double?) -> Void = { value in
                 if once.claim() { continuation.resume(returning: value) }
             }
-            queue.async { self.sharpnessRequest = (skipFrames, finish) }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(0) }
+            queue.async { self.sharpnessRequest = (skipFrames, { finish($0) }) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(nil) }
         }
     }
 

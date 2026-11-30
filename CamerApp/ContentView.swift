@@ -28,6 +28,11 @@ struct ContentView: View {
     @State private var pinchStartZoom: CGFloat?
     @State private var burstTask: Task<Void, Never>?
     @State private var burstCount = 0
+    /// The shutter button is held down; after a moment that starts a burst.
+    @State private var shutterDown = false
+    @State private var holdTask: Task<Void, Never>?
+    /// Landscape: the dial along the bottom of the preview, tucked away by tapping the selected setting again.
+    @State private var dialHidden = false
     @State private var lastCrash: String? = Diagnostics.takeLastCrash()
     /// How far the screen is turned from portrait, in degrees clockwise (for the level).
     @State private var interfaceRotation: Double = 0
@@ -36,7 +41,7 @@ struct ContentView: View {
 
     private var keepAwake: Bool {
         intervalometer.isRunning || camera.isStacking || camera.lightningArmed || camera.timerRemaining != nil
-            || burstTask != nil
+            || burstTask != nil || camera.findingStarFocus || camera.finishingCount > 0 || camera.rawStackStatus != nil
     }
 
     var body: some View {
@@ -50,7 +55,7 @@ struct ContentView: View {
                         .foregroundStyle(theme.primary)
                         .padding()
                 } else if landscape {
-                    landscapeLayout
+                    landscapeLayout(in: geometry.size)
                 } else {
                     portraitLayout
                 }
@@ -101,11 +106,11 @@ struct ContentView: View {
         VStack(spacing: 8) {
             topBar
             statusLine
-            preview(aspectRatio: 3.0 / 4.0)
+            preview(aspectRatio: 3.0 / 4.0, statusInside: false) { EmptyView() }
             MeterRow(camera: camera, theme: theme)
             SettingsPanel(camera: camera, selected: $selectedSetting, theme: theme)
             HStack(spacing: 12) {
-                modesButton
+                modesButton()
                 Spacer()
                 ForEach(camera.lenses) { lensButton($0) }
                 Spacer()
@@ -113,50 +118,98 @@ struct ContentView: View {
             }
             HStack(spacing: 4) {
                 thumbnailButton
-                intervalometerButton
+                intervalometerButton()
                 Spacer()
-                shutterButton
+                shutterButton(size: 74)
                 Spacer()
-                selfTimerButton
-                lockButton
+                selfTimerButton()
+                lockButton()
             }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
     }
 
-    /// Landscape: lenses on the left, preview in the middle, dials and shutter on the right.
-    private var landscapeLayout: some View {
-        HStack(spacing: 10) {
-            VStack(spacing: 10) {
-                modesButton
-                ForEach(camera.lenses) { lensButton($0) }
-                Spacer(minLength: 0)
-            }
-            .frame(width: 60)
-
-            VStack(spacing: 6) {
-                topBar
-                statusLine
-                preview(aspectRatio: 4.0 / 3.0)
-            }
-
-            VStack(spacing: 8) {
-                MeterRow(camera: camera, theme: theme)
-                SettingsPanel(camera: camera, selected: $selectedSetting, theme: theme)
-                Spacer(minLength: 0)
-                shutterButton
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    thumbnailButton
-                    intervalometerButton
-                    selfTimerButton
-                    lockButton
+    /// Landscape: the preview fills the height of the screen. Tools run down the left; the settings,
+    /// lenses and shutter sit on the right under your thumb, like a camera grip; the dial for the
+    /// selected setting runs along the bottom of the preview.
+    private func landscapeLayout(in size: CGSize) -> some View {
+        let spacing: CGFloat = 8
+        let toolsWidth: CGFloat = 50
+        let minimumPanel: CGFloat = 150
+        let previewWidth = max(160, min(size.height * 4 / 3, size.width - toolsWidth - minimumPanel - 2 * spacing))
+        let panelWidth = max(minimumPanel, size.width - toolsWidth - previewWidth - 2 * spacing)
+        return HStack(spacing: spacing) {
+            landscapeTools
+                .frame(width: toolsWidth)
+            preview(aspectRatio: 4.0 / 3.0, statusInside: true) {
+                if !dialHidden {
+                    SettingDial(camera: camera, setting: selectedSetting, theme: theme)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(6)
                 }
             }
-            .frame(width: 250)
+            .frame(width: previewWidth)
+            landscapePanel
+                .frame(width: panelWidth)
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private var landscapeTools: some View {
+        VStack(spacing: 2) {
+            modesButton(compact: true)
+            Spacer(minLength: 4)
+            toolIcons
+            Spacer(minLength: 4)
+            selfTimerButton(size: 42)
+            intervalometerButton(size: 42)
+            lockButton(size: 42)
         }
         .padding(.vertical, 6)
+        .foregroundStyle(theme.primary)
+    }
+
+    private var landscapePanel: some View {
+        VStack(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    formatChip
+                    megapixelChip
+                    stackChip
+                }
+                VStack(spacing: 5) {
+                    HStack(spacing: 5) {
+                        formatChip
+                        megapixelChip
+                    }
+                    stackChip
+                }
+            }
+            MeterRow(camera: camera, theme: theme, compact: true)
+            SettingSelector(camera: camera, selected: selectedSetting, theme: theme, vertical: true) { setting in
+                if setting == selectedSetting {
+                    dialHidden.toggle()
+                } else {
+                    selectedSetting = setting
+                    dialHidden = false
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(camera.lenses) { lensButton($0, size: 32) }
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                thumbnailButton
+                Spacer(minLength: 4)
+                shutterButton(size: 68)
+            }
+        }
+        .padding(.vertical, 6)
+        .lineLimit(1)
+        .foregroundStyle(theme.primary)
     }
 
     private func updateInterfaceRotation() {
@@ -185,9 +238,32 @@ struct ContentView: View {
         }
     }
 
-    /// Hold the shutter button to shoot continuously until you let go.
+    /// A tap takes a picture; holding the shutter for a moment shoots a burst until you let go.
+    private func shutterTouch(pressed: Bool, cancelled: Bool) {
+        if pressed {
+            shutterDown = true
+            holdTask?.cancel()
+            holdTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled, shutterDown else { return }
+                startBurst()
+            }
+            return
+        }
+        guard shutterDown else { return }
+        shutterDown = false
+        holdTask?.cancel()
+        holdTask = nil
+        if burstTask != nil {
+            stopBurst()
+        } else if !cancelled {
+            shutter()
+        }
+    }
+
     private func startBurst() {
-        guard burstTask == nil, !intervalometer.isRunning, !camera.isStacking, camera.timerRemaining == nil else { return }
+        guard burstTask == nil, !intervalometer.isRunning, !camera.isStacking, camera.timerRemaining == nil,
+              !camera.findingStarFocus else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         burstCount = 0
         burstTask = Task { @MainActor in
@@ -223,55 +299,72 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 6) {
-            chip(camera.format.rawValue) {
-                let options = OutputFormat.allCases.filter { format in
-                    switch format {
-                    case .heif: return true
-                    case .proRAW: return camera.proRAWSupported
-                    case .raw, .rawPlusHEIF: return camera.rawSupported
-                    }
-                }
-                if let i = options.firstIndex(of: camera.format) {
-                    camera.format = options[(i + 1) % options.count]
-                }
-            }
-            .opacity(blendedLongExposure ? 0.4 : 1)
-            if camera.availableMegapixels.count > 1 {
-                chip("\(camera.outputMegapixels)MP") {
-                    let choices = camera.availableMegapixels
-                    let i = choices.firstIndex(of: camera.outputMegapixels) ?? 0
-                    camera.preferredMegapixels = choices[(i + 1) % choices.count]
-                    if !camera.exposureAllowsHighResolution {
-                        camera.show("48 MP only works at 1/15 s or faster. Longer shots are 12 MP")
-                    } else if camera.lastMessage == nil || !camera.lastMessage!.contains("ProRAW") {
-                        camera.show("Photo size \(camera.outputMegapixels) MP \(camera.format.rawValue)")
-                    }
-                }
-                .opacity(blendedLongExposure ? 0.4 : 1)
-            }
-            chip(camera.stackMode == .rawFrames ? camera.rawBlend.shortName : camera.stackMode.shortName) {
-                let modes = StackMode.allCases
-                if let i = modes.firstIndex(of: camera.stackMode) {
-                    camera.stackMode = modes[(i + 1) % modes.count]
-                    camera.show("Long exposures: \(camera.stackMode.rawValue)")
-                }
-            }
+            formatChip
+            megapixelChip
+            stackChip
             Spacer(minLength: 4)
             HStack(spacing: 2) {
-                iconButton(camera.lightningArmed ? "bolt.fill" : "bolt", active: camera.lightningArmed) {
-                    camera.setLightning(!camera.lightningArmed)
-                }
-                .disabled(camera.isStacking)
-                iconButton("scope", active: peaking) { peaking.toggle() }
-                iconButton("plus.magnifyingglass", active: camera.magnifierOn) {
-                    camera.setMagnifier(!camera.magnifierOn)
-                }
-                iconButton(redMode ? "eye.fill" : "eye", active: redMode) { redMode.toggle() }
-                iconButton("gearshape", active: false) { showSettings = true }
+                toolIcons
             }
         }
         .lineLimit(1)
         .foregroundStyle(theme.primary)
+    }
+
+    private var formatChip: some View {
+        chip(camera.format.rawValue) {
+            let options = OutputFormat.allCases.filter { format in
+                switch format {
+                case .heif: return true
+                case .proRAW: return camera.proRAWSupported
+                case .raw, .rawPlusHEIF: return camera.rawSupported
+                }
+            }
+            if let i = options.firstIndex(of: camera.format) {
+                camera.format = options[(i + 1) % options.count]
+            }
+        }
+        .opacity(blendedLongExposure ? 0.4 : 1)
+    }
+
+    @ViewBuilder private var megapixelChip: some View {
+        if camera.availableMegapixels.count > 1 {
+            chip("\(camera.outputMegapixels)MP") {
+                let choices = camera.availableMegapixels
+                let i = choices.firstIndex(of: camera.outputMegapixels) ?? 0
+                camera.preferredMegapixels = choices[(i + 1) % choices.count]
+                if !camera.exposureAllowsHighResolution {
+                    camera.show("48 MP only works at 1/15 s or faster. Longer shots are 12 MP")
+                } else if camera.lastMessage == nil || !camera.lastMessage!.contains("ProRAW") {
+                    camera.show("Photo size \(camera.outputMegapixels) MP \(camera.format.rawValue)")
+                }
+            }
+            .opacity(blendedLongExposure ? 0.4 : 1)
+        }
+    }
+
+    private var stackChip: some View {
+        chip(camera.stackMode == .rawFrames ? camera.rawBlend.shortName : camera.stackMode.shortName) {
+            let modes = StackMode.allCases
+            if let i = modes.firstIndex(of: camera.stackMode) {
+                camera.stackMode = modes[(i + 1) % modes.count]
+                camera.show("Long exposures: \(camera.stackMode.rawValue)")
+            }
+        }
+    }
+
+    /// Lightning trigger, focus peaking, magnifier, red night mode and settings.
+    @ViewBuilder private var toolIcons: some View {
+        iconButton(camera.lightningArmed ? "bolt.fill" : "bolt", active: camera.lightningArmed) {
+            camera.setLightning(!camera.lightningArmed)
+        }
+        .disabled(camera.isStacking)
+        iconButton("scope", active: peaking) { peaking.toggle() }
+        iconButton("plus.magnifyingglass", active: camera.magnifierOn) {
+            camera.setMagnifier(!camera.magnifierOn)
+        }
+        iconButton(redMode ? "eye.fill" : "eye", active: redMode) { redMode.toggle() }
+        iconButton("gearshape", active: false) { showSettings = true }
     }
 
     /// Blended long exposures are always HEIF from the video stream, so the format and size chips don't apply.
@@ -300,33 +393,57 @@ struct ContentView: View {
         .foregroundStyle(active ? theme.accent : theme.primary)
     }
 
-    /// One line under the top bar for everything the camera is telling you.
-    private var statusLine: some View {
-        let parts = [statusText, camera.focusSearchStatus, camera.rawStackStatus, camera.lastMessage].compactMap { $0 }
-        let idle = parts.isEmpty
-        // When nothing else is happening, exposure advice beats battery/storage info.
-        if idle, let hint = camera.shootingHint {
-            return Text(hint)
-                .font(.caption.monospacedDigit())
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .foregroundStyle(theme.accent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 16)
+    /// Everything the camera is telling you, as one line of text and its colour.
+    private var currentStatus: (text: String, color: Color) {
+        let parts = [statusText, camera.focusSearchStatus, camera.rawStackStatus, camera.finishingStatus,
+                     camera.lastMessage].compactMap { $0 }
+        if parts.isEmpty {
+            // When nothing else is happening, exposure advice beats battery/storage info.
+            if let hint = camera.shootingHint { return (hint, theme.accent) }
+            return (camera.deviceStatus.isEmpty ? " " : camera.deviceStatus, theme.secondary)
         }
-        return Text(idle ? (camera.deviceStatus.isEmpty ? " " : camera.deviceStatus) : parts.joined(separator: "  ·  "))
+        return (parts.joined(separator: "  ·  "), camera.lastMessage != nil ? theme.accent : theme.primary)
+    }
+
+    /// One line under the top bar (portrait).
+    private var statusLine: some View {
+        let status = currentStatus
+        return Text(status.text)
             .font(.caption.monospacedDigit())
             .lineLimit(1)
             .truncationMode(.middle)
-            .foregroundStyle(idle ? theme.secondary : (camera.lastMessage != nil ? theme.accent : theme.primary))
+            .foregroundStyle(status.color)
             .frame(maxWidth: .infinity)
             .frame(height: 16)
     }
 
+    /// The same line on a dark capsule at the top of the preview (landscape).
+    @ViewBuilder private var statusBadge: some View {
+        let status = currentStatus
+        if !status.text.trimmingCharacters(in: .whitespaces).isEmpty {
+            Text(status.text)
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(status.color)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .padding(.top, 6)
+                .padding(.horizontal, 8)
+                .allowsHitTesting(false)
+        }
+    }
+
     // MARK: - Preview
 
-    private func preview(aspectRatio: CGFloat) -> some View {
-        ZStack {
+    /// The live view with its overlays. `statusInside` puts the status line on the preview itself
+    /// (landscape); `bottom` is shown along its bottom edge.
+    private func preview<Bottom: View>(aspectRatio: CGFloat, statusInside: Bool,
+                                       @ViewBuilder bottom: () -> Bottom) -> some View {
+        let topInset: CGFloat = statusInside ? 32 : 8
+        let bottomContent = bottom()
+        return ZStack {
             CameraPreview(camera: camera, redMode: redMode, onShutterEvent: shutter)
                 .onTapGesture { location in
                     tapPoint = location
@@ -370,6 +487,9 @@ struct ContentView: View {
             .allowsHitTesting(false)
         }
         .aspectRatio(aspectRatio, contentMode: .fit)
+        .overlay(alignment: .top) {
+            if statusInside { statusBadge }
+        }
         .overlay(alignment: .topLeading) {
             if showHistogram && !camera.histogram.bins.isEmpty {
                 Button {
@@ -381,7 +501,8 @@ struct ContentView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .padding(8)
+                .padding(.top, topInset)
+                .padding(.leading, 8)
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -396,8 +517,12 @@ struct ContentView: View {
                         .background(Color.black.opacity(0.6), in: Capsule())
                 }
                 .foregroundStyle(theme.accent)
-                .padding(8)
+                .padding(.top, topInset)
+                .padding(.trailing, 8)
             }
+        }
+        .overlay(alignment: .bottom) {
+            bottomContent
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -427,22 +552,22 @@ struct ContentView: View {
         return nil
     }
 
-    // MARK: - Bottom
+    // MARK: - Buttons
 
-    private var modesButton: some View {
+    private func modesButton(compact: Bool = false) -> some View {
         Button {
             showPresets = true
         } label: {
             Text("MODES")
                 .font(.system(.caption2, design: .monospaced).bold())
                 .fixedSize()
-                .frame(width: 56, height: 32)
+                .frame(width: compact ? 46 : 56, height: compact ? 28 : 32)
                 .overlay(Capsule().stroke(theme.primary, lineWidth: 1))
         }
         .foregroundStyle(theme.primary)
     }
 
-    private func lensButton(_ lens: LensOption) -> some View {
+    private func lensButton(_ lens: LensOption, size: CGFloat = 44) -> some View {
         Button {
             camera.selectLens(lens.id)
         } label: {
@@ -451,27 +576,28 @@ struct ContentView: View {
                     Image(systemName: "person.crop.circle")
                 } else {
                     Text(lens.name)
+                        .minimumScaleFactor(0.7)
                 }
             }
             .font(.footnote.bold())
-            .frame(width: 44, height: 44)
+            .frame(width: size, height: size)
             .background(Circle().fill(Color.white.opacity(0.12)))
         }
         .foregroundStyle(lens.id == camera.currentLensID ? theme.accent : theme.primary)
     }
 
-    private var intervalometerButton: some View {
+    private func intervalometerButton(size: CGFloat = 48) -> some View {
         Button {
             showIntervalometer = true
         } label: {
             Image(systemName: "timelapse")
-                .font(.title2)
-                .frame(width: 48, height: 48)
+                .font(size < 48 ? .title3 : .title2)
+                .frame(width: size, height: size)
         }
         .foregroundStyle(intervalometer.isRunning ? theme.accent : theme.primary)
     }
 
-    private var selfTimerButton: some View {
+    private func selfTimerButton(size: CGFloat = 48) -> some View {
         Button {
             let options = [0, 2, 10]
             let i = options.firstIndex(of: camera.selfTimerSeconds) ?? 0
@@ -479,12 +605,12 @@ struct ContentView: View {
             camera.show(camera.selfTimerSeconds == 0 ? "Self-timer off" : "Self-timer \(camera.selfTimerSeconds)s")
         } label: {
             VStack(spacing: 0) {
-                Image(systemName: "timer").font(.title2)
+                Image(systemName: "timer").font(size < 48 ? .title3 : .title2)
                 if camera.selfTimerSeconds > 0 {
                     Text("\(camera.selfTimerSeconds)s").font(.caption2.bold())
                 }
             }
-            .frame(width: 48, height: 48)
+            .frame(width: size, height: size)
         }
         .foregroundStyle(camera.selfTimerSeconds > 0 ? theme.accent : theme.primary)
     }
@@ -513,7 +639,7 @@ struct ContentView: View {
     }
 
     /// AE/AF lock (also: long-press the preview).
-    private var lockButton: some View {
+    private func lockButton(size: CGFloat = 48) -> some View {
         Button {
             camera.toggleAEAFLock()
         } label: {
@@ -522,7 +648,7 @@ struct ContentView: View {
                     .font(.title3)
                 Text("AE/AF").font(.system(size: 8, weight: .bold))
             }
-            .frame(width: 48, height: 48)
+            .frame(width: size, height: size)
         }
         .foregroundStyle(camera.aeafLocked ? theme.accent : theme.primary)
     }
@@ -532,40 +658,39 @@ struct ContentView: View {
         return min(1, Double(camera.stackFrames) / Double(target))
     }
 
-    private var shutterButton: some View {
-        ZStack {
+    /// Tap to shoot; hold to shoot a burst until you let go.
+    private func shutterButton(size: CGFloat) -> some View {
+        let inner = size * 0.81
+        return ZStack {
             Circle()
                 .stroke(theme.primary.opacity(camera.isStacking ? 0.3 : 1), lineWidth: 4)
-                .frame(width: 74, height: 74)
             if camera.isStacking {
                 Circle()
                     .trim(from: 0, to: camera.stackFrameTarget == nil ? 1 : stackProgress)
                     .stroke(theme.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .frame(width: 74, height: 74)
             }
             if camera.isStacking || intervalometer.isRunning {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(theme.accent)
-                    .frame(width: 28, height: 28)
+                    .frame(width: size * 0.38, height: size * 0.38)
             } else if let remaining = camera.timerRemaining {
                 Text("\(remaining)")
                     .font(.title.bold().monospacedDigit())
                     .foregroundStyle(theme.accent)
             } else {
                 Circle()
-                    .fill(camera.isCapturing || burstTask != nil
+                    .fill(shutterDown || camera.isCapturing || burstTask != nil
                           ? theme.secondary
                           : (camera.isLongExposure ? theme.accent : theme.primary))
-                    .frame(width: 60, height: 60)
+                    .frame(width: inner, height: inner)
             }
         }
-        .contentShape(Circle())
-        .onTapGesture(perform: shutter)
-        .onLongPressGesture(minimumDuration: 0.4, perform: startBurst) { pressing in
-            if !pressing { stopBurst() }
-        }
+        .frame(width: size, height: size)
+        .overlay(PressTracker { pressed, cancelled in shutterTouch(pressed: pressed, cancelled: cancelled) })
+        .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Shutter")
+        .accessibilityAction { shutter() }
     }
 }

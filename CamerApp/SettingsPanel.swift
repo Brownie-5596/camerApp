@@ -18,10 +18,53 @@ struct SettingsPanel: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            SettingSelector(camera: camera, selected: selected, theme: theme) { selected = $0 }
+            SettingDial(camera: camera, setting: selected, theme: theme)
+        }
+    }
+}
+
+/// The five settings with their current values. Tap one to put it on the dial.
+struct SettingSelector: View {
+    @ObservedObject var camera: CameraController
+    let selected: CameraSetting
+    let theme: Theme
+    /// A column of rows (landscape side panel) instead of a single row.
+    var vertical = false
+    let onSelect: (CameraSetting) -> Void
+
+    var body: some View {
+        if vertical {
+            VStack(spacing: 2) {
+                ForEach(CameraSetting.allCases) { setting in
+                    Button {
+                        onSelect(setting)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(setting.rawValue)
+                                .font(.caption2)
+                            Spacer(minLength: 2)
+                            Text(valueText(setting))
+                                .font(.system(.footnote, design: .monospaced).bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                        .contentShape(Rectangle())
+                        .background(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(selected == setting ? theme.accent : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .foregroundStyle(selected == setting ? theme.accent : theme.primary)
+                }
+            }
+        } else {
             HStack(spacing: 4) {
                 ForEach(CameraSetting.allCases) { setting in
                     Button {
-                        selected = setting
+                        onSelect(setting)
                     } label: {
                         VStack(spacing: 2) {
                             Text(setting.rawValue)
@@ -41,21 +84,6 @@ struct SettingsPanel: View {
                     .foregroundStyle(selected == setting ? theme.accent : theme.primary)
                 }
             }
-
-            HStack(spacing: 12) {
-                Button {
-                    modeAction(selected)
-                } label: {
-                    Text(modeTitle(selected))
-                        .font(.caption.bold())
-                        .frame(width: 64)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(modeHighlighted(selected) ? theme.accent.opacity(0.25) : Color.white.opacity(0.08)))
-                }
-                .foregroundStyle(modeHighlighted(selected) ? theme.accent : theme.primary)
-
-                dial(for: selected)
-            }
         }
     }
 
@@ -74,8 +102,32 @@ struct SettingsPanel: View {
             return (camera.autoWhiteBalance ? "A " : "") + Stops.whole(camera.whiteBalanceKelvin) + "K"
         }
     }
+}
 
-    private func modeTitle(_ setting: CameraSetting) -> String {
+/// The control for one setting: AUTO / MANUAL (or RESET) and a slider that clicks through the stops.
+struct SettingDial: View {
+    @ObservedObject var camera: CameraController
+    let setting: CameraSetting
+    let theme: Theme
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                modeAction()
+            } label: {
+                Text(modeTitle)
+                    .font(.caption.bold())
+                    .frame(width: 64)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(modeHighlighted ? theme.accent.opacity(0.25) : Color.white.opacity(0.08)))
+            }
+            .foregroundStyle(modeHighlighted ? theme.accent : theme.primary)
+
+            dial
+        }
+    }
+
+    private var modeTitle: String {
         switch setting {
         case .iso: return camera.autoISO ? "AUTO" : "MANUAL"
         case .shutter: return camera.autoShutter ? "AUTO" : "MANUAL"
@@ -85,7 +137,7 @@ struct SettingsPanel: View {
         }
     }
 
-    private func modeHighlighted(_ setting: CameraSetting) -> Bool {
+    private var modeHighlighted: Bool {
         switch setting {
         case .iso: return camera.autoISO
         case .shutter: return camera.autoShutter
@@ -95,7 +147,7 @@ struct SettingsPanel: View {
         }
     }
 
-    private func modeAction(_ setting: CameraSetting) {
+    private func modeAction() {
         switch setting {
         case .iso: camera.setAutoISO(!camera.autoISO)
         case .shutter: camera.setAutoShutter(!camera.autoShutter)
@@ -106,7 +158,7 @@ struct SettingsPanel: View {
     }
 
     @ViewBuilder
-    private func dial(for setting: CameraSetting) -> some View {
+    private var dial: some View {
         switch setting {
         case .iso:
             StepSlider(count: camera.isoStops.count,

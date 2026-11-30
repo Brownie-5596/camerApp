@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -7,6 +8,7 @@ enum StackMode: String, CaseIterable, Identifiable, Codable {
     case longExposure = "Long exposure"
     case average = "Average"
     case brightest = "Brightest"
+    case nightFusion = "Night fusion"
     case rawFrames = "RAW frames"
 
     var id: String { rawValue }
@@ -16,6 +18,7 @@ enum StackMode: String, CaseIterable, Identifiable, Codable {
         case .longExposure: return "LONG"
         case .average: return "AVG"
         case .brightest: return "MAX"
+        case .nightFusion: return "NIGHT"
         case .rawFrames: return "RAW"
         }
     }
@@ -28,6 +31,8 @@ enum StackMode: String, CaseIterable, Identifiable, Codable {
             return "Averages the frames. Same brightness as one frame but far less noise. Best for aurora and the Milky Way."
         case .brightest:
             return "Keeps the brightest value of each pixel. Use for star trails, lightning and fireworks."
+        case .nightFusion:
+            return "Works like the iPhone's Night mode: merges the frames, keeps anything that moves (people, cars, planes, drifting stars) sharp instead of smeared, removes noise, then sets the brightness itself and tames bright lights. Saved as a 10-bit HEIF. Use a tripod. Not for lightning: flashes are removed like other movement, so use MAX."
         case .rawFrames:
             return "Saves every frame as a full-resolution RAW photo (48 MP ProRAW on Pro iPhones) instead of combining them. Stack them later in an astro app such as Sequator, Siril or Starry Landscape Stacker for the highest-quality stars. Small gaps between frames."
         }
@@ -77,9 +82,16 @@ final class Stacker {
     private var sourceWidth = 0
     private var sourceHeight = 0
 
+    /// Night fusion merges frames its own way (see `FusionMerger`).
+    private var fusion: FusionMerger?
+
     /// Adds a frame. `shift` says where the picture moved to in this frame (see `Alignment.shift`),
     /// so it can be put back in line with the first frame.
     func add(_ frame: FrameView, shift: (dx: Int, dy: Int) = (0, 0)) {
+        if mode == .nightFusion {
+            addToFusion(frame, shift: shift)
+            return
+        }
         if accumulator == nil {
             sourceWidth = frame.width
             sourceHeight = frame.height
@@ -148,8 +160,71 @@ final class Stacker {
         count += 1
     }
 
+    private func addToFusion(_ frame: FrameView, shift: (dx: Int, dy: Int)) {
+        if fusion == nil {
+            sourceWidth = frame.width
+            sourceHeight = frame.height
+            fusion = FusionMerger(width: frame.width, height: frame.height,
+                                  robustReference: frame.width * frame.height <= 20_000_000)
+        }
+        guard let fusion, frame.width == sourceWidth, frame.height == sourceHeight else { return }
+        let width = frame.width
+        let lastX = frame.width - 1
+        let lastY = frame.height - 1
+        Self.toLinear.withUnsafeBufferPointer { lut in
+            fusion.add { y, row in
+                let source = frame.base + min(max(y + shift.dy, 0), lastY) * frame.bytesPerRow
+                for x in 0..<width {
+                    // Frames are BGRA; the merger works in RGBA.
+                    let p = source + 4 * min(max(x + shift.dx, 0), lastX)
+                    let d = row + 4 * x
+                    d[0] = lut[Int(p[2])]
+                    d[1] = lut[Int(p[1])]
+                    d[2] = lut[Int(p[0])]
+                    d[3] = 1
+                }
+            }
+        }
+        count += 1
+    }
+
+    /// Share of the picture (0–1) where Night fusion saw movement and kept it sharp.
+    var movingShare: Double { fusion?.movingShare ?? 0 }
+
+    /// Night fusion: finished like the iPhone's Night mode and saved as a 10-bit HEIF. The pixels are
+    /// turned upright, so the result doesn't depend on an orientation tag.
+    private func makeNightFusion(properties: (_ width: Int, _ height: Int) -> [String: Any]) -> Data? {
+        guard let fusion, count > 0, let merged = fusion.finish() else { return nil }
+        var metadata = properties(fusion.width, fusion.height)
+        var exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        let total = exif[kCGImagePropertyExifExposureTime as String] as? Double
+        let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first
+        let bias = exif[kCGImagePropertyExifExposureBiasValue as String] as? Double
+        let exposure = NightFusion.Exposure(seconds: total.map { $0 / Double(count) },
+                                            iso: iso.map { Double($0) },
+                                            bias: Float(bias ?? 0))
+        var image = NightFusion.finish(merged, width: fusion.width, height: fusion.height,
+                                       frames: count, exposure: exposure).image
+        let orientationValue = (metadata[kCGImagePropertyOrientation as String] as? NSNumber)?.uint32Value ?? 1
+        image = image.oriented(CGImagePropertyOrientation(rawValue: orientationValue) ?? .up)
+        metadata[kCGImagePropertyOrientation as String] = 1
+        exif[kCGImagePropertyExifPixelXDimension as String] = Int(image.extent.width.rounded())
+        exif[kCGImagePropertyExifPixelYDimension as String] = Int(image.extent.height.rounded())
+        metadata[kCGImagePropertyExifDictionary as String] = exif
+        if var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+            tiff[kCGImagePropertyTIFFOrientation as String] = 1
+            metadata[kCGImagePropertyTIFFDictionary as String] = tiff
+        }
+        let context = CIContext(options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false])
+        guard let p3 = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
+        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        return try? context.heif10Representation(of: image.settingProperties(metadata), colorSpace: p3,
+                                                 options: [quality: 0.9])
+    }
+
     /// Encodes the stack as a HEIF image. `properties` receives the pixel size and returns the metadata to embed.
     func makeHEIF(properties: (_ width: Int, _ height: Int) -> [String: Any]) -> Data? {
+        if mode == .nightFusion { return makeNightFusion(properties: properties) }
         guard let acc = accumulator, count > 0 else { return nil }
         let scale: Float = mode == .average ? 1 / Float(count) : 1
         let pixelCount = width * height

@@ -117,21 +117,25 @@ final class CameraControlsManager: NSObject, AVCaptureSessionControlsDelegate {
     /// Bring the controls in line with whatever was changed on screen.
     private func sync() {
         guard let camera else { return }
-        shutterPicker?.selectedIndex = Stops.nearestIndex(of: camera.exposureSeconds,
-                                                          bulb: camera.bulb && !camera.autoShutter,
-                                                          in: shutterValues)
-        isoPicker?.selectedIndex = Stops.nearestIndex(of: camera.iso, in: isoValues)
-        focusSlider?.value = camera.lensPosition
-        evSlider?.value = camera.evBias
-        if let index = lenses.firstIndex(where: { $0.id == camera.currentLensID }) {
-            lensPicker?.selectedIndex = index
+        // Values are snapped to each control's own steps and range (presets can use e.g. −0.7 EV);
+        // anything AVFoundation still refuses is caught instead of crashing.
+        Diagnostics.guarded("Camera Control sync") {
+            shutterPicker?.selectedIndex = Stops.nearestIndex(of: camera.exposureSeconds,
+                                                              bulb: camera.bulb && !camera.autoShutter,
+                                                              in: shutterValues)
+            isoPicker?.selectedIndex = Stops.nearestIndex(of: camera.iso, in: isoValues)
+            focusSlider?.value = min(max(camera.lensPosition, 0), 1)
+            evSlider?.value = min(max((camera.evBias * 3).rounded() / 3, -3), 3)
+            if let index = lenses.firstIndex(where: { $0.id == camera.currentLensID }) {
+                lensPicker?.selectedIndex = index
+            }
+            whiteBalanceSlider?.value = (min(max(camera.whiteBalanceKelvin, 2000), 10000) / 100).rounded() * 100
+            if let index = StackMode.allCases.firstIndex(of: camera.stackMode) {
+                stackPicker?.selectedIndex = index
+            }
+            lightningPicker?.selectedIndex = camera.lightningArmed ? 1 : 0
+            zoomSlider?.value = Float(min(max(camera.zoomFactor, 1), 10))
         }
-        whiteBalanceSlider?.value = min(max(camera.whiteBalanceKelvin, 2000), 10000)
-        if let index = StackMode.allCases.firstIndex(of: camera.stackMode) {
-            stackPicker?.selectedIndex = index
-        }
-        lightningPicker?.selectedIndex = camera.lightningArmed ? 1 : 0
-        zoomSlider?.value = Float(camera.zoomFactor)
     }
 
     func sessionControlsDidBecomeActive(_ session: AVCaptureSession) { sync() }
