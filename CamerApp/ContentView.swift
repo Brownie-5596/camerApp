@@ -11,6 +11,8 @@ struct ContentView: View {
     @StateObject private var camera = CameraController()
     @StateObject private var intervalometer = Intervalometer()
     @StateObject private var level = LevelMonitor()
+    @StateObject private var cardStore = CardStore()
+    @State private var showCards = false
     @AppStorage("redMode") private var redMode = false
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = true
@@ -96,6 +98,10 @@ struct ContentView: View {
             PresetsSheet(camera: camera, theme: theme)
                 .presentationBackground(.black)
         }
+        .sheet(isPresented: $showCards) {
+            CardHolderView(store: cardStore, theme: theme)
+                .presentationBackground(.black)
+        }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(camera: camera, theme: theme, showGrid: $showGrid, showLevel: $showLevel,
                           showHistogram: $showHistogram, peaking: $peaking, clippingWarning: $clippingWarning,
@@ -116,7 +122,7 @@ struct ContentView: View {
                 Spacer()
                 ForEach(camera.lenses) { lensButton($0) }
                 Spacer()
-                Color.clear.frame(width: 56, height: 32)
+                cardsButton()
             }
             HStack(spacing: 4) {
                 thumbnailButton
@@ -163,12 +169,13 @@ struct ContentView: View {
     private var landscapeTools: some View {
         VStack(spacing: 2) {
             modesButton(compact: true)
+            cardsButton(compact: true)
             Spacer(minLength: 4)
             toolIcons
             Spacer(minLength: 4)
-            selfTimerButton(size: 42)
-            intervalometerButton(size: 42)
-            lockButton(size: 42)
+            selfTimerButton(size: 40)
+            intervalometerButton(size: 40)
+            lockButton(size: 40)
         }
         .padding(.vertical, 6)
         .foregroundStyle(theme.primary)
@@ -567,6 +574,24 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(theme.primary, lineWidth: 1))
         }
         .foregroundStyle(theme.primary)
+    }
+
+    /// The SD card case: what's in each camera, which cards are empty or full.
+    private func cardsButton(compact: Bool = false) -> some View {
+        Button {
+            showCards = true
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "sdcard")
+                Text("SD")
+            }
+            .font(.system(.caption2, design: .monospaced).bold())
+            .fixedSize()
+            .frame(width: compact ? 46 : 56, height: compact ? 28 : 32)
+            .overlay(Capsule().stroke(theme.primary, lineWidth: 1))
+        }
+        .foregroundStyle(theme.primary)
+        .accessibilityLabel("SD cards")
     }
 
     private func lensButton(_ lens: LensOption, size: CGFloat = 44) -> some View {
