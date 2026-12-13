@@ -96,10 +96,20 @@ struct PressTracker: UIViewRepresentable {
 
         @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
             switch recognizer.state {
-            case .began: onChange(true, false)
-            case .ended: onChange(false, false)
-            case .cancelled, .failed: onChange(false, true)
-            default: break
+            case .began:
+                onChange(true, false)
+            case .ended:
+                // Sliding off the button before lifting cancels it, like any iOS button.
+                if let view = recognizer.view,
+                   !view.bounds.insetBy(dx: -24, dy: -24).contains(recognizer.location(in: view)) {
+                    onChange(false, true)
+                } else {
+                    onChange(false, false)
+                }
+            case .cancelled, .failed:
+                onChange(false, true)
+            default:
+                break
             }
         }
     }

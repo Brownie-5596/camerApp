@@ -218,6 +218,9 @@ final class Stacker {
         let context = CIContext(options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false])
         guard let p3 = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        // Core Image renders on the GPU, which iOS refuses to background apps: if the shot finished
+        // after the user left, the merged picture waits here and is finished on return.
+        ForegroundGate.shared.waitUntilForeground()
         return try? context.heif10Representation(of: image.settingProperties(metadata), colorSpace: p3,
                                                  options: [quality: 0.9])
     }

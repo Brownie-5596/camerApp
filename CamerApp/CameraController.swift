@@ -76,6 +76,11 @@ final class CameraController: NSObject, ObservableObject {
     private var started = false
     private var lastExposureChange: CFTimeInterval = 0
     private var timerTask: Task<Void, Never>?
+    /// When the session was last restarted after a camera error, so a recurring error can't loop.
+    private var lastAutomaticRestart: CFTimeInterval = 0
+    /// The running star focus search, and whether STOP was pressed (it finishes restoring first).
+    private var starFocusTask: Task<Void, Never>?
+    private var starFocusCancelled = false
     /// Settings the lightning trigger stamps into its photos; read from the frame queue.
     private let lightningShotInfo = Locked<ShotInfo?>(nil)
 
@@ -437,6 +442,16 @@ final class CameraController: NSObject, ObservableObject {
             UserDefaults.standard.set("camera runtime error \(error?.code ?? 0): \(error?.localizedDescription ?? "")",
                                       forKey: "diagnostics.lastError")
             if self.isStacking { self.finishStack() }
+            // Only a media-services reset is fixed by restarting (as in Apple's AVCam). Anything else,
+            // or a reset that keeps recurring, would fail again and loop, so it waits for the user.
+            let now = CACurrentMediaTime()
+            guard error?.code == AVError.Code.mediaServicesWereReset.rawValue,
+                  UIApplication.shared.applicationState == .active,
+                  now - self.lastAutomaticRestart > 10 else {
+                self.show("Camera error \(error?.code ?? 0). If the picture freezes, close and reopen the app")
+                return
+            }
+            self.lastAutomaticRestart = now
             self.show("Camera error, restarting…")
             self.sessionQueue.asyncAfter(deadline: .now() + 0.5) {
                 if !self.session.isRunning { self.session.startRunning() }
@@ -474,14 +489,17 @@ final class CameraController: NSObject, ObservableObject {
 
     // MARK: - Lens
 
-    func selectLens(_ id: String) {
-        guard id != currentLensID, !settingsLocked() else { return }
+    /// Returns false if the lens wasn't changed (already selected, or settings are locked).
+    @discardableResult
+    func selectLens(_ id: String) -> Bool {
+        guard id != currentLensID, !settingsLocked() else { return false }
         sessionQueue.async {
             if let d = self.devicesByID[id],
                let failure = Diagnostics.guarded("lens switch", { self.switchTo(d) }) {
                 DispatchQueue.main.async { self.show(failure) }
             }
         }
+        return true
     }
 
     /// Must run on `sessionQueue`.
@@ -660,20 +678,27 @@ final class CameraController: NSObject, ObservableObject {
         applyExposure()
     }
 
-    func setISO(_ value: Float) {
-        guard !settingsLocked() else { return }
+    // The setters below return false when they were refused (settings locked), so callers only
+    // confirm, tick or redraw for changes that actually happened.
+
+    @discardableResult
+    func setISO(_ value: Float) -> Bool {
+        guard !settingsLocked() else { return false }
         iso = min(max(value, isoRange.lowerBound), isoRange.upperBound)
         autoISO = false
         applyExposure()
+        return true
     }
 
-    func setISOIndex(_ index: Int) {
-        guard isoStops.indices.contains(index) else { return }
-        setISO(isoStops[index])
+    @discardableResult
+    func setISOIndex(_ index: Int) -> Bool {
+        guard isoStops.indices.contains(index) else { return false }
+        return setISO(isoStops[index])
     }
 
-    func setShutter(_ stop: ShutterStop) {
-        guard !settingsLocked() else { return }
+    @discardableResult
+    func setShutter(_ stop: ShutterStop) -> Bool {
+        guard !settingsLocked() else { return false }
         switch stop {
         case .bulb:
             bulb = true
@@ -683,17 +708,21 @@ final class CameraController: NSObject, ObservableObject {
         }
         autoShutter = false
         applyExposure()
+        return true
     }
 
-    func setShutterIndex(_ index: Int) {
-        guard shutterStops.indices.contains(index) else { return }
-        setShutter(shutterStops[index])
+    @discardableResult
+    func setShutterIndex(_ index: Int) -> Bool {
+        guard shutterStops.indices.contains(index) else { return false }
+        return setShutter(shutterStops[index])
     }
 
-    func setEVBias(_ value: Float) {
-        guard !settingsLocked() else { return }
+    @discardableResult
+    func setEVBias(_ value: Float) -> Bool {
+        guard !settingsLocked() else { return false }
         evBias = min(max(value, -3), 3)
         applyExposure()
+        return true
     }
 
     func setAutoFocus(_ on: Bool) {
@@ -703,11 +732,13 @@ final class CameraController: NSObject, ObservableObject {
         applyFocus()
     }
 
-    func setLensPosition(_ value: Float) {
-        guard !settingsLocked() else { return }
+    @discardableResult
+    func setLensPosition(_ value: Float) -> Bool {
+        guard !settingsLocked() else { return false }
         lensPosition = min(max(value, 0), 1)
         autoFocus = false
         applyFocus()
+        return true
     }
 
     func setAutoWhiteBalance(_ on: Bool) {
@@ -716,11 +747,13 @@ final class CameraController: NSObject, ObservableObject {
         applyWhiteBalance()
     }
 
-    func setWhiteBalance(_ kelvin: Float) {
-        guard !settingsLocked() else { return }
+    @discardableResult
+    func setWhiteBalance(_ kelvin: Float) -> Bool {
+        guard !settingsLocked() else { return false }
         whiteBalanceKelvin = kelvin
         autoWhiteBalance = false
         applyWhiteBalance()
+        return true
     }
 
     func setMagnifier(_ on: Bool) {
@@ -733,14 +766,16 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    func setZoom(_ factor: CGFloat) {
-        guard !settingsLocked() else { return }
+    @discardableResult
+    func setZoom(_ factor: CGFloat) -> Bool {
+        guard !settingsLocked() else { return false }
         zoomFactor = min(max(factor, 1), maxZoomFactor)
         magnifierOn = false
         let target = zoomFactor
         withLockedDevice { d in
             d.videoZoomFactor = min(target, d.maxAvailableVideoZoomFactor)
         }
+        return true
     }
 
     private func reinstallCameraControls() {
@@ -758,8 +793,10 @@ final class CameraController: NSObject, ObservableObject {
 
     /// Tap on the preview. With autofocus on it focuses (and meters) there; with manual
     /// focus it does a one-shot autofocus and then locks, like an AF-ON button.
-    func focus(atLayerPoint point: CGPoint) {
-        guard !settingsLocked() else { return }
+    /// Returns false if focus is locked right now (so no focus square is drawn).
+    @discardableResult
+    func focus(atLayerPoint point: CGPoint) -> Bool {
+        guard !settingsLocked() else { return false }
         let devicePoint = previewLayer.captureDevicePointConverted(fromLayerPoint: point)
         let continuous = autoFocus
         let meter = fullAuto
@@ -786,6 +823,7 @@ final class CameraController: NSObject, ObservableObject {
                 self.show("Focus locked")
             }
         }
+        return true
     }
 
     // MARK: - Presets
@@ -1036,12 +1074,18 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     /// Lets a couple of photos process in the background, but no more, so fast sequences
-    /// don't run the phone out of memory.
+    /// don't run the phone out of memory. Returns false if the task was cancelled (burst released,
+    /// intervalometer stopped) while waiting, so no extra shot is taken.
     @MainActor
-    func waitForProcessingRoom(limit: Int = 2) async {
+    func waitForProcessingRoom(limit: Int = 2) async -> Bool {
         while processingCount + finishingCount >= limit {
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            } catch {
+                return false
+            }
         }
+        return !Task.isCancelled
     }
 
     /// Asks iOS for time to finish processing if the app is sent to the background.
@@ -1060,7 +1104,7 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     func takePictureAsync() async -> Bool {
-        await waitForProcessingRoom()
+        guard await waitForProcessingRoom(), !Task.isCancelled else { return false }
         return await withCheckedContinuation { continuation in
             DispatchQueue.main.async {
                 self.takePicture { continuation.resume(returning: $0) }
@@ -1118,16 +1162,21 @@ final class CameraController: NSObject, ObservableObject {
             }
             completion(count > 0)
         }, completion: { [weak self] data, count, aligned in
-            guard let self else { return }
-            if mode == .nightFusion && count > 0 {
-                self.finishingCount = max(0, self.finishingCount - 1)
-            }
-            defer {
+            // The background time lasts until the photo is actually in the library.
+            let finishBackgroundWork = {
                 endBackgroundWork?()
                 endBackgroundWork = nil
             }
+            guard let self else {
+                finishBackgroundWork()
+                return
+            }
+            if mode == .nightFusion && count > 0 {
+                self.finishingCount = max(0, self.finishingCount - 1)
+            }
             guard let data, count > 0 else {
                 self.show(count > 0 ? "Long exposure failed: couldn't make the picture" : "Long exposure failed")
+                finishBackgroundWork()
                 return
             }
             let total = Stops.shutterLabel(Double(count) * sub)
@@ -1141,6 +1190,7 @@ final class CameraController: NSObject, ObservableObject {
             let fix = location.snapshot(enabled: saveLocation)
             PhotoLibrary.save(primary: data, location: fix.location, successMessage: "Saved \(description)") { _, message in
                 self.show(message)
+                finishBackgroundWork()
             }
         })
     }
@@ -1186,7 +1236,7 @@ final class CameraController: NSObject, ObservableObject {
         rawFramesTask = Task { @MainActor in
             var taken = 0
             while !Task.isCancelled, frames == nil || taken < frames! {
-                await self.waitForProcessingRoom()
+                guard await self.waitForProcessingRoom() else { break }
                 let index = taken
                 var keepRAW: ((Data) -> Void)?
                 if let session {
@@ -1219,17 +1269,21 @@ final class CameraController: NSObject, ObservableObject {
         session.run(expected: expected, tiff: stackAsTIFF, progress: { [weak self] text in
             self?.rawStackStatus = text
         }, completion: { [weak self] data, summary in
-            endBackgroundWork()
-            guard let self else { return }
+            guard let self else {
+                endBackgroundWork()
+                return
+            }
             self.rawStackRunning = false
             self.rawStackStatus = nil
             guard let data else {
                 self.show("RAW stack failed: \(summary)")
+                endBackgroundWork()
                 return
             }
             PhotoLibrary.save(primary: data, primaryType: self.stackAsTIFF ? "public.tiff" : nil,
                               location: fix.location, successMessage: "Saved: \(summary)") { _, message in
                 self.show(message)
+                endBackgroundWork()
             }
         })
     }
@@ -1244,11 +1298,10 @@ final class CameraController: NSObject, ObservableObject {
         rawStackStatus = "Loading photos…"
         let align = alignFrames
         let tiff = stackAsTIFF
-        let bias = evBias
         let endBackgroundWork = beginBackgroundWork("Library stack")
         Task.detached(priority: .userInitiated) { [weak self] in
-            defer { DispatchQueue.main.async { endBackgroundWork() } }
-            let stacker = RawStacker(mode: mode, align: align, fieldOfView: nil, expectedFrames: count, evBias: bias)
+            // Library photos have nothing to do with the live EV dial, so no exposure compensation.
+            let stacker = RawStacker(mode: mode, align: align, fieldOfView: nil, expectedFrames: count, evBias: 0)
             for i in 0..<count {
                 await MainActor.run { self?.rawStackStatus = "Stacking photo \(i + 1)/\(count)…" }
                 guard let data = await load(i) else { continue }
@@ -1257,16 +1310,21 @@ final class CameraController: NSObject, ObservableObject {
             await MainActor.run { self?.rawStackStatus = "Saving stacked image…" }
             let result = stacker.finish(tiff: tiff)
             await MainActor.run {
-                guard let self else { return }
+                guard let self else {
+                    endBackgroundWork()
+                    return
+                }
                 self.rawStackRunning = false
                 self.rawStackStatus = nil
                 guard let data = result.data else {
                     self.show("Stack failed: \(result.summary)")
+                    endBackgroundWork()
                     return
                 }
                 PhotoLibrary.save(primary: data, primaryType: tiff ? "public.tiff" : nil,
                                   successMessage: "Saved: \(result.summary)") { _, message in
                     self.show(message)
+                    endBackgroundWork()
                 }
             }
         }
@@ -1453,7 +1511,8 @@ final class CameraController: NSObject, ObservableObject {
 
     /// Remembers the current focus as "star focus" for this lens.
     func saveStarFocus() {
-        guard let id = currentLensID else { return }
+        // During the FIND sweep the lens is at a test position, not a chosen focus.
+        guard let id = currentLensID, !settingsLocked() else { return }
         UserDefaults.standard.set(lensPosition, forKey: "starFocus." + id)
         starFocus = lensPosition
         show(String(format: "Star focus saved for this lens (%.2f)", lensPosition))
@@ -1465,7 +1524,8 @@ final class CameraController: NSObject, ObservableObject {
             show("Focus on a bright star (magnifier + peaking), then long-press ★ to save it")
             return
         }
-        setLensPosition(starFocus)
+        // Refused while settings are locked; the lock message then stays on screen.
+        guard setLensPosition(starFocus) else { return }
         show(String(format: "Star focus %.2f", starFocus))
     }
 
@@ -1473,13 +1533,15 @@ final class CameraController: NSObject, ObservableObject {
     /// measures how tightly the stars are focused at each step, then sets and saves the sharpest.
     /// Needs a tripod and some bright stars near the middle of the picture. Takes about 20–30 s.
     func findStarFocus() {
-        guard !findingStarFocus, !isStacking else { return }
+        // A stopped search may still be restoring settings; it clears starFocusTask when done.
+        guard !findingStarFocus, starFocusTask == nil, !isStacking else { return }
         guard !isCapturing, timerTask == nil else {
             show("Wait for the photo to finish, then tap FIND")
             return
         }
         if lightningArmed { setLightning(false) }
         findingStarFocus = true
+        starFocusCancelled = false
         let before = (autoISO: autoISO, autoShutter: autoShutter, bulb: bulb, iso: iso,
                       exposure: exposureSeconds, autoFocus: autoFocus, focus: lensPosition)
 
@@ -1492,7 +1554,7 @@ final class CameraController: NSObject, ObservableObject {
         autoFocus = false
         applyExposure()
 
-        Task { @MainActor in
+        starFocusTask = Task { @MainActor in
             let coarse = stride(from: 0.55, through: 1.0, by: 0.025).map { Float($0) }
             var samples: [(position: Float, score: Double)] = []
             var step = 0
@@ -1518,18 +1580,18 @@ final class CameraController: NSObject, ObservableObject {
                 }
             }
 
-            for position in coarse where self.findingStarFocus && !stalled {
+            for position in coarse where !self.starFocusCancelled && !stalled {
                 await measure(position)
             }
-            if !stalled, let roughBest = Self.bestFocus(samples) {
+            if !stalled, !self.starFocusCancelled, let roughBest = Self.bestFocus(samples) {
                 let fine = stride(from: -0.03, through: 0.0301, by: 0.006).map { roughBest + Float($0) }
-                for position in fine where self.findingStarFocus && !stalled && position >= 0 && position <= 1 {
+                for position in fine where !self.starFocusCancelled && !stalled && position >= 0 && position <= 1 {
                     await measure(position)
                 }
             }
 
-            let cancelled = !self.findingStarFocus || stalled
-            self.findingStarFocus = false
+            // Settings stay locked (findingStarFocus) until they're restored, below.
+            let cancelled = self.starFocusCancelled || stalled
             self.focusSearchStatus = nil
             self.autoISO = before.autoISO
             self.autoShutter = before.autoShutter
@@ -1558,11 +1620,16 @@ final class CameraController: NSObject, ObservableObject {
                                         : "Couldn't find sharp stars. Aim at clear sky with bright stars in the middle and try again")
                 }
             }
+            self.findingStarFocus = false
+            self.starFocusTask = nil
         }
     }
 
+    /// Stops the search after the current step; it then restores the settings and unlocks.
     func cancelStarFocusSearch() {
-        findingStarFocus = false
+        guard findingStarFocus else { return }
+        starFocusCancelled = true
+        focusSearchStatus = "Stopping star focus search…"
     }
 
     /// The focus position with the sharpest stars, or nil if the measurements show no clear peak

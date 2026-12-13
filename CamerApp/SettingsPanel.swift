@@ -224,15 +224,15 @@ struct SettingDial: View {
 struct StepSlider: View {
     let count: Int
     let index: Int
-    let onChange: (Int) -> Void
+    /// Returns whether the change was applied (it's refused while settings are locked).
+    let onChange: (Int) -> Bool
 
     var body: some View {
         Slider(value: Binding(get: { Double(index) },
                               set: { value in
                                   let newIndex = min(max(Int(value.rounded()), 0), count - 1)
-                                  if newIndex != index {
+                                  if newIndex != index, onChange(newIndex) {
                                       UISelectionFeedbackGenerator().selectionChanged()
-                                      onChange(newIndex)
                                   }
                               }),
                in: 0...Double(max(count - 1, 1)),

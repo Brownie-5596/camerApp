@@ -18,7 +18,8 @@ struct NoiseModel {
     static let binCount = 28
 
     static func bin(_ luma: Float) -> Int {
-        guard luma > 1e-7 else { return 0 }
+        // `exponent` is Int.max for infinity, which would overflow below.
+        guard luma.isFinite, luma > 1e-7 else { return luma > 1e-7 ? binCount - 1 : 0 }
         return min(max(luma.exponent - lowestExponent, 0), binCount - 1)
     }
 
@@ -448,9 +449,12 @@ enum NightFusion {
                                 let smoothLuma = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2
                                 if smoothLuma > 1e-9 {
                                     let k = (0.2126 * r + 0.7152 * g + 0.0722 * bl) / smoothLuma
-                                    r += chromaStrength * (rgb.0 * k - r)
-                                    g += chromaStrength * (rgb.1 * k - g)
-                                    bl += chromaStrength * (rgb.2 * k - bl)
+                                    // Pixels much brighter than their surroundings (stars, lights) are
+                                    // barely part of the smoothed colour; let them keep their own.
+                                    let strength = chromaStrength * min(1, 2 / k)
+                                    r += strength * (rgb.0 * k - r)
+                                    g += strength * (rgb.1 * k - g)
+                                    bl += strength * (rgb.2 * k - bl)
                                 }
                                 p[0] = Float16(curve(r / range, gain))
                                 p[1] = Float16(curve(g / range, gain))

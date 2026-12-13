@@ -101,7 +101,8 @@ struct CardHolderView: View {
                 .font(.callout.bold())
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                if store.canUndo {
+                // Only when the text describes the change Undo would reverse.
+                if store.canUndo && store.instructionsMatchUndo {
                     Button("Undo") { store.undo() }
                         .buttonStyle(.bordered)
                 }
@@ -335,6 +336,10 @@ struct CardHolderView: View {
     }
 
     private func tapped(_ spot: CardSpot) {
+        // The card being moved was deleted, undone or replaced by a restore: leave move mode.
+        if let id = movingCard, !store.data.cards.contains(where: { $0.id == id }) {
+            movingCard = nil
+        }
         if let id = movingCard {
             if store.move(id, to: spot) {
                 movingCard = nil

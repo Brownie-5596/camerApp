@@ -117,6 +117,8 @@ final class RawStacker {
             return
         }
 
+        // Core Image renders on the GPU, which iOS refuses to background apps.
+        ForegroundGate.shared.waitUntilForeground()
         context.render(image, toBitmap: frame, rowBytes: w * 8,
                        bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAh, colorSpace: linear)
         if let exif = Self.readProperties(imageData)[kCGImagePropertyExifDictionary as String] as? [String: Any],
@@ -159,9 +161,11 @@ final class RawStacker {
                 for x in 0..<columns {
                     let s = source + 4 * min(max(x + shift.dx, 0), lastX)
                     let d = row + 4 * x
-                    d[0] = Float(s[0])
-                    d[1] = Float(s[1])
-                    d[2] = Float(s[2])
+                    for c in 0..<3 {
+                        // Unusual library images (float TIFF/EXR) can hold infinities or NaN.
+                        let v = Float(s[c])
+                        d[c] = v.isFinite ? v : (v > 0 ? 65504 : 0)
+                    }
                     d[3] = 1
                 }
             }
@@ -249,6 +253,7 @@ final class RawStacker {
 
         let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
         let data: Data?
+        ForegroundGate.shared.waitUntilForeground()
         if tiff {
             data = context.tiffRepresentation(of: image, format: .RGBA16, colorSpace: p3, options: [:])
         } else {
@@ -268,7 +273,11 @@ final class RawStacker {
             if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = 0 }
             if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = 0 }
             raw.exposure = exposureBoost
-            if linear { raw.boostAmount = 0 }
+            if linear {
+                raw.boostAmount = 0
+                // ProRAW also carries Apple's local tone map; Night fusion does its own.
+                if raw.isLocalToneMapSupported { raw.localToneMapAmount = 0 }
+            }
             return raw.outputImage
         }
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return nil }

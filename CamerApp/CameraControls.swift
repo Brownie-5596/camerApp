@@ -41,9 +41,11 @@ final class CameraControlsManager: NSObject, AVCaptureSessionControlsDelegate {
         let shutterValues = self.shutterValues
         let shutter = AVCaptureIndexPicker("Shutter", symbolName: "timer",
                                            localizedIndexTitles: shutterValues.map(\.label))
+        // A change the camera refuses (settings are locked during a long exposure or the star focus
+        // search) snaps the control back to what the camera is really using.
         shutter.setActionQueue(.main) { [weak self] index in
             guard shutterValues.indices.contains(index) else { return }
-            self?.camera?.setShutter(shutterValues[index])
+            if self?.camera?.setShutter(shutterValues[index]) == false { self?.sync() }
         }
 
         let isoValues = self.isoValues
@@ -51,31 +53,39 @@ final class CameraControlsManager: NSObject, AVCaptureSessionControlsDelegate {
                                        localizedIndexTitles: isoValues.map { Stops.whole($0) })
         iso.setActionQueue(.main) { [weak self] index in
             guard isoValues.indices.contains(index) else { return }
-            self?.camera?.setISO(isoValues[index])
+            if self?.camera?.setISO(isoValues[index]) == false { self?.sync() }
         }
 
         let focus = AVCaptureSlider("Focus", symbolName: "scope", in: 0...1)
         focus.localizedValueFormat = "%.2f"
-        focus.setActionQueue(.main) { [weak self] value in self?.camera?.setLensPosition(value) }
+        focus.setActionQueue(.main) { [weak self] value in
+            if self?.camera?.setLensPosition(value) == false { self?.sync() }
+        }
 
         let ev = AVCaptureSlider("Exposure", symbolName: "plusminus.circle", in: -3...3, step: 1.0 / 3.0)
-        ev.setActionQueue(.main) { [weak self] value in self?.camera?.setEVBias(value) }
+        ev.setActionQueue(.main) { [weak self] value in
+            if self?.camera?.setEVBias(value) == false { self?.sync() }
+        }
 
         let lenses = self.lenses
         let lens = AVCaptureIndexPicker("Lens", symbolName: "camera", localizedIndexTitles: lenses.map(\.name))
         lens.setActionQueue(.main) { [weak self] index in
             guard lenses.indices.contains(index) else { return }
-            self?.camera?.selectLens(lenses[index].id)
+            if self?.camera?.selectLens(lenses[index].id) == false { self?.sync() }
         }
 
         let zoom = AVCaptureSlider("Zoom", symbolName: "plus.magnifyingglass", in: 1...10)
         zoom.localizedValueFormat = "%.1f×"
         zoom.prominentValues = [1, 2, 5, 10]
-        zoom.setActionQueue(.main) { [weak self] value in self?.camera?.setZoom(CGFloat(value)) }
+        zoom.setActionQueue(.main) { [weak self] value in
+            if self?.camera?.setZoom(CGFloat(value)) == false { self?.sync() }
+        }
 
         let whiteBalance = AVCaptureSlider("White balance", symbolName: "thermometer.medium", in: 2000...10000, step: 100)
         whiteBalance.localizedValueFormat = "%.0fK"
-        whiteBalance.setActionQueue(.main) { [weak self] value in self?.camera?.setWhiteBalance(value) }
+        whiteBalance.setActionQueue(.main) { [weak self] value in
+            if self?.camera?.setWhiteBalance(value) == false { self?.sync() }
+        }
 
         let modes = StackMode.allCases
         let stack = AVCaptureIndexPicker("Long exposure mode", symbolName: "square.stack.3d.down.right",

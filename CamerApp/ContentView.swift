@@ -271,8 +271,9 @@ struct ContentView: View {
     }
 
     private func startBurst() {
+        // With a long shutter a hold is just a press: a burst would end the exposure on release.
         guard burstTask == nil, !intervalometer.isRunning, !camera.isStacking, camera.timerRemaining == nil,
-              !camera.findingStarFocus else { return }
+              !camera.findingStarFocus, !camera.isLongExposure else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         burstCount = 0
         burstTask = Task { @MainActor in
@@ -455,8 +456,9 @@ struct ContentView: View {
         return ZStack {
             CameraPreview(camera: camera, redMode: redMode, onShutterEvent: shutter)
                 .onTapGesture { location in
+                    // No focus square when focus is locked (long exposure, star focus search).
+                    guard camera.focus(atLayerPoint: location) else { return }
                     tapPoint = location
-                    camera.focus(atLayerPoint: location)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                         if tapPoint == location { tapPoint = nil }
                     }

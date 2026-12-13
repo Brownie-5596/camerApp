@@ -251,7 +251,12 @@ struct CardCaseData: Codable {
 final class CardStore: ObservableObject {
     @Published private(set) var data: CardCaseData
     /// What to do with the actual cards after a quick action, e.g. "Put “dragon” into Insta360 X5…".
-    @Published var instructions: String?
+    @Published var instructions: String? {
+        didSet { instructionsMatchUndo = false }
+    }
+    /// True while `instructions` describes the change that Undo would reverse (so the banner can
+    /// offer Undo next to it without undoing something else).
+    @Published private(set) var instructionsMatchUndo = false
     @Published private(set) var canUndo = false
     private var undoData: CardCaseData?
 
@@ -306,10 +311,18 @@ final class CardStore: ObservableObject {
         guard let entry = body(&copy) else { return }
         undoData = before
         canUndo = true
+        // Older instructions no longer go with what Undo would reverse.
+        instructions = nil
         copy.log.insert(CardLogEntry(date: Date(), text: entry), at: 0)
         if copy.log.count > 1000 { copy.log.removeLast(copy.log.count - 1000) }
         data = copy
         save()
+    }
+
+    /// Shows instructions for the change just made, with Undo next to them.
+    private func showForLastChange(_ message: String) {
+        instructions = message
+        instructionsMatchUndo = canUndo
     }
 
     func undo() {
@@ -459,7 +472,7 @@ final class CardStore: ObservableObject {
             message = steps.joined(separator: " ")
             return entry
         }
-        if let message { instructions = message }
+        if let message { showForLastChange(message) }
     }
 
     /// Storm-chasing swap: loads the next empty card in the case into the camera (empty cards first,
@@ -507,7 +520,7 @@ final class CardStore: ObservableObject {
                 : "Put \(Self.quoted(card.displayName)) from \(device.name) into \(d.describe(destination))."
             return "\(device.name): took out \(card.displayName) (full) → \(d.describe(destination))"
         }
-        if let message { instructions = message }
+        if let message { showForLastChange(message) }
     }
 
     func addDevice() {
@@ -561,7 +574,7 @@ final class CardStore: ObservableObject {
             d = restored
             return "Restored a backup (\(restored.cards.count) cards)"
         }
-        instructions = "Backup restored: \(restored.cards.count) cards."
+        showForLastChange("Backup restored: \(restored.cards.count) cards.")
     }
 
     /// Plain-text overview to paste anywhere.
